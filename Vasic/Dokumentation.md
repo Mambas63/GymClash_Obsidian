@@ -2,7 +2,7 @@
 tags: [gymclash, maui, sprint-review, bugfix, mvvm]
 date: 2026-10-19
 ---
-## Sprint1
+P## Sprint1
 ## User Story: ON-6 - RPG Profil & Level-System
 
 ## 🎯 Ziel
@@ -132,9 +132,15 @@ Das MAUI-Projekt enthält durch die Projektvorlage schon die Ordner und die Konf
 - Das „GC“ auf Login- und Startseite durch das Logo ersetzen (`<Image Source="gymclash_logo.png" />`).
 - Das Schwert-Hantel-Logo als finales Branding festlegen und weitere Varianten (z. B. mit Schriftzug) vorbereiten.
 
-## Sprint 3
 
-# Studio-Overlay auf der Battle Map
+
+
+
+
+
+
+
+# Sprint 3 – Gym Detailed View (Studio-Overlay auf der Battle Map)
 
 ## Ziel (User Story)
 Als Nutzer möchte ich nach dem Klick auf ein Studio auf der „Battle Map“ ein Overlay mit Detailinformationen sehen, damit ich checken kann, wie lange die „Golden Hour“ dort noch aktiv ist und ob sich der Weg dorthin für den XP-Boost lohnt.
@@ -143,57 +149,70 @@ Als Nutzer möchte ich nach dem Klick auf ein Studio auf der „Battle Map“ ei
 
 | Kriterium | Umsetzung |
 |---|---|
-| Modales Overlay / Bottom Sheet bei Auswahl eines Studios | `StudioOverlay`: abgedunkelter Hintergrund, Sheet am unteren Rand. Öffnet beim Tippen auf einen Studio-Marker. Tippen auf den dunklen Bereich schließt es |
-| Name, Platzhalter-Bild, ungefähre Entfernung | Name und Entfernung als Labels („0,8 km entfernt“). Als Bild-Platzhalter dient ein Emoji in einem farbigen Kasten |
-| Prominenter Timer („Noch 45 Min.“) | Großes Label (Schriftgröße 34) mit Fortschrittsbalken. Aktualisierung jede Sekunde. Unter einer Minute werden Sekunden angezeigt, danach „Beendet“ |
+| Modales Overlay / Bottom Sheet bei Auswahl eines Studios | Bottom Sheet über der Karte mit abgedunkeltem Hintergrund. Öffnet beim Tippen auf einen Studio-Marker. Tippen auf den dunklen Bereich schließt es |
+| Name, Platzhalter-Bild, ungefähre Entfernung | Studio-Name, Emoji im farbigen Kasten als Bild-Platzhalter, Entfernung vom echten Gerätestandort |
+| Prominenter Timer („Noch 45 Min.“) | Großes Label (Schriftgröße 34) mit Fortschrittsbalken, Aktualisierung jede Sekunde |
 | Button am unteren Rand | „Route planen“ (öffnet Google Maps) und „Schließen“ am Ende des Sheets |
-| Relevante Informationen | Boost in Prozent (z. B. „+50 % XP“) und eine Hinweiszeile „Lohnt sich“ oder „Knapp“ |
+| Relevante Informationen | Besitzer (Neutral, Eigene, Feind), Battlefield-Hinweis, Boost-Info, Hinweiszeile „Lohnt sich“ / „Knapp“ |
 
 ## Betroffene Dateien
 | Datei | Änderung |
 |---|---|
-| `Views/MapPage.xaml` | Karte in ein `Grid` gelegt, darüber das Overlay (anfangs unsichtbar) |
-| `Views/MapPage.xaml.cs` | Karte, Marker, Overlay-Logik, Timer |
-| `Views/HomePage.xaml(.cs)` | Knoten der Battle-Map-Vorschau führen jetzt zur Karte |
-| `google-maps-api-key.txt` | Platzhalter-Datei, damit der Android-Build läuft (siehe unten) |
+| `Views/MapPage.xaml` | Bottom Sheet als zweite Ebene im `Grid` über der Karte |
+| `Views/MapPage.xaml.cs` | Marker antippbar, Overlay-Logik, Timer, Entfernung, Route |
+| `Platforms/Android/AndroidManifest.xml` | Standort-Berechtigungen (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`) |
+| `gymclash.csproj` | Fehler im Target `RemoveDuplicateGeneratedAndroidResources` behoben (Zeile 97) |
+| `Views/HomePage.xaml(.cs)` | Zunächst ein eigenes Overlay, dann wieder entfernt (siehe Entscheidungen) |
 
 ## Technische Umsetzung
 
-### Karte (Mapsui 5.1)
-- Die Seite hatte nur ein leeres `MapControl`. Deshalb war die Karte weiß.
-- Jetzt: OpenStreetMap-Kacheln als Hintergrund (`OpenStreetMap.CreateTileLayer()`), Startausschnitt in Wien (`CenterOnAndZoomTo`).
-- Studios sind Punkte (`PointFeature`) in einem `MemoryLayer` und werden als farbige Kreise (`SymbolStyle`) dargestellt.
-- Beim Tippen liefert `e.GetMapInfo(layer).Feature` den getroffenen Marker. Über das Feld `Index` wird das passende Studio geöffnet.
+### Marker antippbar
+- Die Studios kommen aus `GymMapService.LoadGymsAsync()` als `GymMapMarker` und liegen als Punkte in einem `MemoryLayer`.
+- Beim Tippen liefert `MapControl.Info` mit `e.GetMapInfo(layer).Feature` den getroffenen Punkt. Über das Feld `GymId` wird das passende Studio gefunden.
 
-### Overlay und Timer
-- Die Studio-Daten stehen in einem `record Studio` (Name, Entfernung, Boost, Dauer der Golden Hour, Koordinaten). Sie sind Platzhalter.
-- Beim Öffnen wird das Ende der Golden Hour als `DateTime.Now + Restminuten` gesetzt. Ein `IDispatcherTimer` aktualisiert die Anzeige jede Sekunde und stoppt beim Schließen.
-- „Lohnt sich“: Gehzeit = Entfernung / 5 km/h. Ist sie kürzer als die Restzeit, erscheint „Lohnt sich“, sonst „Knapp“.
-- „Route planen“ öffnet `https://www.google.com/maps/dir/?api=1&destination=<lat>,<lon>` über den `Launcher`.
+### Timer (Golden Hour)
+- `IDispatcherTimer` mit 1 Sekunde Intervall. Angezeigt wird die Restzeit bis `BoostEndTime` („Noch 27 Min.“, unter einer Minute in Sekunden, danach „Beendet“).
+- Der Fortschrittsbalken nimmt eine feste Dauer von 60 Minuten an (Konstante im Code).
+- Der Timer stoppt beim Schließen des Overlays und beim Verlassen der Seite.
 
-## Entscheidung: Overlay nur auf der Karte
-Zuerst gab es das Overlay doppelt (Startseite und Karte). Das war doppelter Code und schwer zu pflegen. Jetzt gibt es es nur noch auf der Karte. Die Knoten der Vorschau auf der Startseite öffnen die Karte.
+### Entfernung und „Lohnt sich?“
+- Die Entfernung wird aus dem echten Standort des Geräts berechnet (`Geolocation`), nach Abfrage der Standort-Berechtigung (`Permissions.LocationWhenInUse`).
+- Während der Ermittlung steht „Standort wird ermittelt …“. Ohne Standort steht „Standort nicht verfügbar“. Es gibt keinen Ersatzstandort.
+- „Lohnt sich“: Gehzeit = Entfernung / 5 km/h. Ist sie kürzer als die Restzeit des Boosts, erscheint „Lohnt sich“, sonst „Knapp“.
 
-## Fehlersuche: 41 Fehler beim Start
-- **Symptom:** In der Fehlerliste standen 41 Fehler für `net10.0-android` („Mapsui nicht gefunden“, „InitializeComponent nicht vorhanden“ und andere).
-- **Ursache:** Die `.csproj` prüft vor dem Android-Build, ob ein Google-Maps-Key vorhanden ist (`google-maps-api-key.txt`). Fehlt er, bricht der Build ab, und alle übrigen Fehler sind Folgefehler.
-- **Lösung:** Die Datei `google-maps-api-key.txt` im Projektordner anlegen (Platzhaltertext reicht). Die Karte selbst nutzt Mapsui mit OpenStreetMap und braucht keinen Google-Key.
-- **Datei-Konzept:** `google-maps-api-key.example.txt` ist die Vorlage im Repository. `google-maps-api-key.txt` ist die lokale Datei und steht in der `.gitignore`, sie wird nicht committet.
-- **Warum nicht im Backend:** Der Key wird beim Build in das `AndroidManifest.xml` der App geschrieben. Die `.csproj` liest ihn aus dem Projektordner.
+### Route planen
+- Öffnet `https://www.google.com/maps/dir/?api=1&destination=<lat>,<lon>` über den `Launcher`.
+
+### Darstellung von Emojis
+- Emojis und Umlaute stehen im Code als `\u`-Escapes. Eine falsch gespeicherte Datei (ANSI statt UTF-8) hatte sie zuvor zu `??` zerstört.
+
+## Fehlersuche und Entscheidungen
+
+| Problem | Ursache | Lösung |
+|---|---|---|
+| Karte war weiß | `MapControl` hatte keine Kartenebene | OpenStreetMap-Kacheln als Hintergrund |
+| OSM zeigte „403 Access blocked“ | OSM verlangt einen eigenen User-Agent | `OpenStreetMap.CreateTileLayer("GymClash/1.0")` |
+| 41 Fehler im Android-Ziel | Prüfung auf Google-Maps-Key brach den Build ab, Folgefehler | Datei `google-maps-api-key.txt` mit Platzhalter (liegt in `.gitignore`) |
+| „Profil“-Button warf Ausnahme | `GoToAsync(nameof(ProfilePage))` ist relative Route zu einem Shell-Tab | Absolute Route `//ProfilePage` |
+| Android-Emulator zeigte alte App | Android-Build scheiterte (`MSB4044` in der `.csproj`), es wurde nichts neu installiert | Bedingung `Condition="'@(_StaleAndroidResourceFileCaches)' != ''"` ergänzt. Die Datei war in Visual Studio offen und hat die Änderung zunächst überschrieben |
+| `??` statt Emojis | `MapPage.xaml.cs` wurde im falschen Format gespeichert | Alle Emojis und Umlaute als `\u`-Escapes |
+| Entfernung „9644 km“ auf dem Emulator | Emulator-Standard-Standort ist Kalifornien | Kein Rechenfehler, im Emulator unter *Extended Controls → Location* einen Wiener Standort setzen |
+| Overlay doppelt (Startseite und Karte) | Zuerst auf beiden Seiten gebaut | Nur noch auf der Karte, Startseite wieder wie vorher |
+
+### Wichtige Entscheidungen
+- **Keine Änderung an `GymMapService` und an der Datenbank.** Der Service liest `has_xp_boost` und `boost_end_time` nicht.
+- **Demo-Golden-Hour als Platzhalter:** In `MapPage` bekommen die Studios einen Demo-Boost (10 bis 59 Minuten, jedes vierte ohne Boost). Der Text im Overlay trägt den Zusatz „(Demo-Wert)“. Die Konstante `UseDemoGoldenHour` wird auf `false` gesetzt, sobald echte Daten kommen.
+- **Entfernung nur vom Gerät:** Ein Wien-Zentrum als Ersatzstandort wurde bewusst verworfen, weil die Entfernung zum Nutzer passen muss.
 
 ## Aktuelle Einschränkungen
-- Studios, Entfernung, Boost und Restzeit sind Platzhalter. Die Entfernung kommt nicht vom echten Standort.
-- Der Timer startet bei jedem Öffnen eines Studios neu. Eine feste, durchgehende Golden Hour gibt es nicht.
-- Die Knoten auf der Startseite öffnen nur die Karte. Das passende Studio öffnet sich dort nicht automatisch.
-- Das Overlay wurde im Code geprüft (Build), aber noch nicht auf dem Gerät getestet.
-- Für den Build fehlt lokal die Datei `database/config.json` (Fehler MSB3030). Das hat nichts mit der Story zu tun.
-- OpenStreetMap verlangt bei einer Veröffentlichung einen Quellenhinweis („© OpenStreetMap“).
+- Golden Hour kommt aus einem Demo-Wert, solange der Service keine Boost-Daten liefert.
+- Marker sind klein (Skalierung 0,25). Das Antippen funktioniert am besten nach dem Hineinzoomen.
+- Auf Windows braucht die Entfernung die Standortfreigabe in den Windows-Einstellungen. Auf dem Emulator braucht sie einen gesetzten Standort.
+- Auf dem Android-Emulator muss in der `config.json` statt `localhost` die Adresse `10.0.2.2` stehen, wenn die Datenbank auf dem PC läuft.
+- Das Overlay wurde im Code geprüft (Build), die Bedienung aber auf dem Gerät nur teilweise (Screenshots vom Android-Emulator).
 
 ## Mögliche nächste Schritte
-- Echte Studiodaten aus der Datenbank und echte Entfernung per GPS.
-- Golden Hour mit festem Start und Ende pro Studio statt Timer ab dem Öffnen.
-- Beim Tippen auf die Startseite direkt das gewählte Studio auf der Karte öffnen.
+- Echte Boost-Daten im `GymMapService` laden (`HasXpBoost`, `BoostEndTime`) und `UseDemoGoldenHour` ausschalten.
+- Fest definierte Dauer der Golden Hour für den Fortschrittsbalken statt der 60-Minuten-Annahme.
+- Echtes Studio-Bild statt Emoji.
 - Overlay als wiederverwendbares Element (`ContentView`) auslagern.
-
-
-
