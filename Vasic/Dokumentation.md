@@ -156,13 +156,13 @@ Als Nutzer möchte ich nach dem Klick auf ein Studio auf der „Battle Map“ ei
 | Relevante Informationen | Besitzer (Neutral, Eigene, Feind), Battlefield-Hinweis, Boost-Info, Hinweiszeile „Lohnt sich“ / „Knapp“ |
 
 ## Betroffene Dateien
-| Datei | Änderung |
-|---|---|
-| `Views/MapPage.xaml` | Bottom Sheet als zweite Ebene im `Grid` über der Karte |
-| `Views/MapPage.xaml.cs` | Marker antippbar, Overlay-Logik, Timer, Entfernung, Route |
-| `Platforms/Android/AndroidManifest.xml` | Standort-Berechtigungen (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`) |
-| `gymclash.csproj` | Fehler im Target `RemoveDuplicateGeneratedAndroidResources` behoben (Zeile 97) |
-| `Views/HomePage.xaml(.cs)` | Zunächst ein eigenes Overlay, dann wieder entfernt (siehe Entscheidungen) |
+| Datei                                   | Änderung                                                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------ |
+| `Views/MapPage.xaml`                    | Bottom Sheet als zweite Ebene im `Grid` über der Karte                         |
+| `Views/MapPage.xaml.cs`                 | Marker antippbar, Overlay-Logik, Timer, Entfernung, Route                      |
+| `Platforms/Android/AndroidManifest.xml` | Standort-Berechtigungen (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`)     |
+| `gymclash.csproj`                       | Fehler im Target `RemoveDuplicateGeneratedAndroidResources` behoben (Zeile 97) |
+| `Views/HomePage.xaml(.cs)`              | Zunächst ein eigenes Overlay, dann wieder entfernt (siehe Entscheidungen)      |
 
 ## Technische Umsetzung
 
@@ -216,3 +216,116 @@ Als Nutzer möchte ich nach dem Klick auf ein Studio auf der „Battle Map“ ei
 - Fest definierte Dauer der Golden Hour für den Fortschrittsbalken statt der 60-Minuten-Annahme.
 - Echtes Studio-Bild statt Emoji.
 - Overlay als wiederverwendbares Element (`ContentView`) auslagern.
+
+
+
+
+
+
+
+
+---
+tags: [gymclash, truppen, backend, mobile-app]
+status: umgesetzt 
+sprint: 4
+erstellt: 2026-11-18
+---
+
+# Troop Logic (Sprint 4)
+
+> **Story:** Als App-Entwickler möchte ich das C#-Datenmodell und die entsprechenden Service-Methoden implementieren, um die Truppen der Spieler aus der Supabase-Datenbank abzufragen und in der Benutzeroberfläche nutzen zu können.
+
+## Überblick
+
+```mermaid
+flowchart LR
+    A[MapPage Overlay] --> B[GymMapService.GetTroopsForNodeAsync]
+    B -->|HTTP GET| C[TroopsController]
+    C -->|SQL| D[(stationed_troops)]
+    D --> C --> B --> A
+```
+
+Die App fragt die Truppen nicht direkt bei Supabase ab, sondern über das eigene Backend (`GymClash.Api`). So liegen keine Datenbank-Zugangsdaten in der App, und die Architektur passt zu Login, Quests und Karte, die ebenfalls über die API laufen.
+
+## Datenbank: `stationed_troops`
+
+| Spalte | Typ | Hinweis |
+|---|---|---|
+| `user_id` | uuid | Primärschlüssel (Teil 1) |
+| `map_node_id` | uuid | Primärschlüssel (Teil 2), Studio |
+| `troop_count` | int4 | Anzahl Truppen |
+| `updated_at` | timestamp | Letzte Änderung |
+
+> [!note] Tabellenname
+> Im Ticket steht `player_troops`. Die echte Tabelle heißt `stationed_troops`.
+
+## Mobile App
+
+### Model: `Troop`
+Datei: `mobile-app/Models/Troop.cs`
+
+- Erbt von `BaseModel` (Supabase SDK), wie es die Story verlangt.
+- `[Table("stationed_troops")]` und `[Column(...)]` auf allen Feldern.
+- `JsonPropertyName` für die Deserialisierung der Backend-Antwort.
+- `CombatPower` = `TroopCount * 10` (berechnet, nicht serialisiert).
+- Das Supabase SDK dient hier nur für das Modell. Der Datenbankzugriff selbst läuft über das Backend.
+
+### Service: `GetTroopsForNodeAsync`
+Datei: `mobile-app/Services/GymMapService.cs`
+
+```csharp
+public static async Task<Troop?> GetTroopsForNodeAsync(string nodeId)
+```
+
+- Nimmt die E-Mail aus `AuthService.CurrentUserEmail`.
+- Ruft `GET /api/troops/node/{nodeId}?email=...` auf.
+- Gibt `null` zurück bei: ungültiger ID, fehlender E-Mail, HTTP-Fehler (z. B. 404), Exception.
+- Der Try-Catch verhindert Abstürze und loggt nach `Debug`.
+
+### UI: Studio-Overlay
+Dateien: `MapPage.xaml`, `MapPage.xaml.cs`
+
+- Neues `TroopLabel` im Studio-Overlay.
+- `LoadTroopsAsync` läuft beim Öffnen des Overlays.
+- Anzeige: `⚔️ X Truppen (Kampfkraft Y)` oder `Keine eigenen Truppen stationiert`.
+- Verwirft das Ergebnis, wenn inzwischen ein anderes Studio gewählt wurde.
+
+## Backend
+
+Datei: `backend/GymClash.Api/Controllers/TroopsController.cs`
+
+| Endpoint | Beschreibung |
+|---|---|
+| `GET /api/troops/node/{mapNodeId}?email=` | Truppen eines Spielers an einem Studio |
+| `POST /api/troops/award` | Truppen nach Workout gutschreiben (`add_stationed_troops`), Zusatz, nicht Teil der Story |
+
+Antworten von `GET`:
+- `200` mit `StationedTroopDto` (`user_id`, `map_node_id`, `troop_count`, `updated_at`)
+- `400` ohne E-Mail
+- `404` wenn keine Truppen (`troop_count > 0`) vorhanden sind
+- `500` bei Datenbankfehler
+
+Die Abfrage verbindet `stationed_troops` über `user_id` mit der Tabelle `"User"` und filtert nach E-Mail.
+
+## Akzeptanzkriterien
+
+- [x] `Troop` erbt von `BaseModel`
+- [x] `[Table]` und `[Column]` mappen auf die Tabelle
+- [x] Async-Methode `GetTroopsForNodeAsync(string nodeId)`
+- [x] Try-Catch gibt `null` zurück statt Absturz
+
+## Offene Punkte
+
+- [ ] Laufzeittest mit echten Daten in `stationed_troops`
+- [ ] Ticket-Text auf `stationed_troops` anpassen
+- [ ] `[PrimaryKey]` im Model ergänzen, falls per SDK geschrieben wird
+- [ ] Entscheidung: Abfrage über Backend lassen oder direkt über das Supabase SDK
+- [ ] `combat_power` im `StationedTroopDto` prüfen (in der App wird `CombatPower` selbst berechnet)
+
+## Testen
+
+1. Zeile in `stationed_troops` für User und Studio einfügen (`troop_count > 0`).
+2. Backend starten (`dotnet run` in `backend/GymClash.Api`, Port 5052).
+3. Studio-ID holen: `http://localhost:5052/api/map-nodes` im Browser öffnen und eine `id` kopieren.
+4. Endpoint prüfen (ohne spitze Klammern): `curl "http://localhost:5052/api/troops/node/STUDIO-UUID?email=EMAIL"`
+5. App starten, einloggen, Studio auf der Karte antippen.
