@@ -329,3 +329,101 @@ Die Abfrage verbindet `stationed_troops` über `user_id` mit der Tabelle `"User"
 3. Studio-ID holen: `http://localhost:5052/api/map-nodes` im Browser öffnen und eine `id` kopieren.
 4. Endpoint prüfen (ohne spitze Klammern): `curl "http://localhost:5052/api/troops/node/STUDIO-UUID?email=EMAIL"`
 5. App starten, einloggen, Studio auf der Karte antippen.
+
+
+
+
+
+
+
+
+
+---
+tags: [gymclash, rangliste, leaderboard, mobile-app]
+status: umgesetzt (Laufzeittest offen)
+erstellt: 2026-12-13
+---
+
+# Rangliste (Leaderboard)
+
+> **Story:** Als Spieler möchte ich in der App eine Rangliste sehen, in der ich die stärksten Fraktionen und die besten Einzelspieler Wiens vergleichen kann, um angespornt zu werden, mehr Workouts zu absolvieren.
+
+## Überblick
+
+```mermaid
+flowchart LR
+    A[HomePage Button Rangliste] --> B[LeaderboardPage]
+    B --> C[LeaderboardService]
+    C -->|HTTP GET| D[LeaderboardController]
+    D -->|SQL| E[(leaderboard_factions / leaderboard_players)]
+```
+
+Die App greift nicht direkt auf die Datenbank zu, sondern über die Backend-API (`GymClash.Api`). Das Backend (`LeaderboardController`, `LeaderboardModels`) war schon vorhanden, in der App wurde die Oberfläche ergänzt.
+
+## Datenbank-Views
+
+| View | Aufgabe |
+|---|---|
+| `leaderboard_factions` | Summiert `member_count` und `total_points` je Fraktion und vergibt `rank` (1 bis 5) |
+| `leaderboard_players` | Sortiert alle Spieler nach `total_points`, ergänzt Fraktionsname und Farbe (`faction_color_hex`) und berechnet `rank` |
+
+Die Views speichern keine Punkte doppelt, sie berechnen sie bei jeder Abfrage aus `User`, `GymProgress`, `user_quests` und `factions`.
+
+## Backend (bereits vorhanden)
+
+Datei: `backend/GymClash.Api/Controllers/LeaderboardController.cs`
+
+| Endpoint | Beschreibung |
+|---|---|
+| `GET /api/leaderboard/factions` | Alle 5 Fraktionen mit `rank`, `factionName`, `colorHex`, `memberCount`, `totalPoints` |
+| `GET /api/leaderboard/players?email=&limit=100` | `topPlayers` (Standard Top 100) und `currentUser` (eigener Rang, gesucht über die E-Mail) |
+
+## Mobile App
+
+### Neue Dateien
+| Datei | Zweck |
+|---|---|
+| `Models/LeaderboardModels.cs` | `FactionRankEntry`, `PlayerRankEntry`, `PlayerRankingResult` sowie Farbe und Platzierungstext (🥇🥈🥉, danach `#4`) |
+| `Services/LeaderboardService.cs` | Ruft die API auf, gibt bei Fehlern `null` zurück (kein Absturz) |
+| `Views/LeaderboardPage.xaml(.cs)` | Seite mit Umschalter, Listen und Sticky-Footer |
+
+### Geänderte Dateien (nur ergänzt, nichts entfernt)
+| Datei | Änderung |
+|---|---|
+| `Views/HomePage.xaml` | Button „🏆 Rangliste“ über dem Clan-Clash-Bereich |
+| `Views/HomePage.xaml.cs` | Methode `OnOpenLeaderboardClicked` (Navigation zur Rangliste) |
+| `AppShell.xaml.cs` | Route `LeaderboardPage` registriert |
+
+### Umsetzung der Seite
+- **Umschalter:** Zwei Buttons oben („Fraktionen“, „Spieler“). Der aktive Tab ist lila.
+- **Fraktionen:** 5 Karten (`BindableLayout`) absteigend nach Punkten, mit Rand, getöntem Hintergrund und Platzierungskreis in der Fraktionsfarbe.
+- **Spieler:** `CollectionView` (scrollbar) mit Platz, Name, Fraktionsfarbe und Punkten.
+- **Eigener Eintrag:** Der Service vergleicht die `UserId` mit `currentUser`. Der eigene Eintrag bekommt einen dicken Rand in der Fraktionsfarbe, einen getönten Hintergrund und „(Du)“ hinter dem Namen.
+- **Sticky-Footer (Bonus):** Steht der Spieler nicht in der geladenen Top-Liste, wird sein Rang unten angeheftet. Er erscheint nur in der Spieler-Ansicht.
+- **Fehler:** Antwortet die API nicht, steht auf der Seite „… konnte nicht geladen werden. Läuft das Backend?“.
+
+### Warum ein Button statt eines Tabs
+Der Hauptbereich hat schon fünf Tabs (Home, Map, Workout, Essen, Profil). Android zeigt höchstens fünf ordentlich an. Deshalb ist die Rangliste über einen Button auf der Startseite erreichbar.
+
+## Akzeptanzkriterien
+
+- [x] Neue Seite „Rangliste“, erreichbar über Home
+- [x] Umschalter oben zwischen „Fraktionen“ und „Spieler“
+- [x] 5 Fraktionen absteigend nach Punkten, in Fraktionsfarbe hervorgehoben
+- [x] Scrollbare Spielerliste mit Platz, Name, Fraktionsfarbe und Punkten
+- [x] Eigener Eintrag farblich bzw. mit Rand hervorgehoben
+- [x] Bonus: Sticky-Rang, falls nicht in den Top 100
+
+## Offene Punkte
+
+- [ ] Laufzeittest mit echten Daten (Backend und Views müssen laufen)
+- [ ] Sticky-Footer testen (Spieler mit Rang über 100 oder kleineres `TopLimit` in `LeaderboardPage.xaml.cs`)
+- [ ] Prüfen, ob die View `leaderboard_players` die Spalte `email` hat (der Controller sucht damit den eigenen Rang)
+- [ ] Hex-Farben der Fraktionen im Format `#RRGGBB` prüfen (sonst Grau)
+
+## Testen
+
+1. Backend starten (Port 5052).
+2. Im Browser prüfen: `http://localhost:5052/api/leaderboard/factions` und `http://localhost:5052/api/leaderboard/players`.
+3. App starten, einloggen, auf der Startseite auf „🏆 Rangliste“ tippen.
+4. Zwischen „Fraktionen“ und „Spieler“ wechseln, den eigenen Eintrag und den Footer prüfen.
