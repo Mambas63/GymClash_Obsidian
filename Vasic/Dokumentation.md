@@ -414,12 +414,6 @@ Der Hauptbereich hat schon fünf Tabs (Home, Map, Workout, Essen, Profil). Andro
 - [x] Eigener Eintrag farblich bzw. mit Rand hervorgehoben
 - [x] Bonus: Sticky-Rang, falls nicht in den Top 100
 
-## Offene Punkte
-
-- [ ] Laufzeittest mit echten Daten (Backend und Views müssen laufen)
-- [ ] Sticky-Footer testen (Spieler mit Rang über 100 oder kleineres `TopLimit` in `LeaderboardPage.xaml.cs`)
-- [ ] Prüfen, ob die View `leaderboard_players` die Spalte `email` hat (der Controller sucht damit den eigenen Rang)
-- [ ] Hex-Farben der Fraktionen im Format `#RRGGBB` prüfen (sonst Grau)
 
 ## Testen
 
