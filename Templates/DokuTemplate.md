@@ -8,9 +8,6 @@ tags:
   - doku
   - user-story
 ---
-
-# 📝 <% tp.file.title %>
-
 ## 🎯 Ziel (User Story)
 Als Nutzer möchte ich <% tp.file.cursor(1) %>, damit ich ...
 
