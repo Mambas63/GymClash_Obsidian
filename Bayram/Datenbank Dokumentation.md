@@ -10,8 +10,10 @@ autor: Yunus
 ---
 # 🗄️ GymClash – Datenbank-Dokumentation
 
-> [!info] Architektur-Überblick
-> Die Datenbank von **GymClash** läuft auf **PostgreSQL (Supabase)** im Schema `public` und umfasst **18 physische Tabellen**, **3 Views**, **2 Custom Enums** (4 Werte), **1 Trigger**, **6 Funktionen** (1 Trigger-Funktion + 5 RPC-Funktionen), **56 Constraints**, **32 Indizes** sowie **9 aktive RLS-Policies** (RLS ist auf allen 18 Tabellen aktiviert). Zentrale Spiellogik wie Quest-Fortschritte, Belohnungs-Claims, Bootcamp-Trainings, Truppen-Stationierung und sichere Shop-Käufe wird über Trigger und Stored Procedures (RPCs) direkt in PostgreSQL abgewickelt.
+> [!info] Architektur-Überblick *(Stand nach Belagerung, ON-115, ON-56 & ON-100)*
+> Die Datenbank von **GymClash** läuft auf **PostgreSQL (Supabase)** im Schema `public` und umfasst **19 physische Tabellen**, **4 Views**, **2 Custom Enums** (4 Werte), **4 Trigger**, **10 Funktionen** (4 Trigger-Funktionen, 1 Cronjob-Funktion + 5 RPC-Funktionen), **1 `pg_cron`-Job**, rund **66 Constraints**, **36 Indizes** sowie **9 aktive RLS-Policies** (RLS ist auf allen 19 Tabellen aktiviert). Zentrale Spiellogik wie Quest-Fortschritte, Belohnungs-Claims, Bootcamp-Trainings, Truppen-Stationierung, Belagerungs-Auswertung, Kampfhistorie, Live-Kräftebalken und sichere Shop-Käufe wird über Trigger, Views, Cronjobs und Stored Procedures (RPCs) direkt in PostgreSQL abgewickelt.
+>
+> *(Die Summen zu Constraints, Indizes, Triggern und Funktionen sind ausgehend vom letzten Export + den durchgeführten Ticket-Änderungen fortgeschrieben; die 3 mit `[prüfen]` markierten Punkte lassen sich per Supabase-Kurzcheck final abgleichen.)*
 
 ---
 
@@ -35,6 +37,12 @@ erDiagram
     User ||--o{ troop_deployments : "entsendet"
     map_nodes ||--o{ troop_deployments : "Ziel_Node"
     User ||--o{ bootcamp_trainings : "trainiert_im_Bootcamp"
+    map_nodes ||--o{ battle_logs : "Kampfort"
+    User ||--o{ battle_logs : "Haupt_Angreifer"
+    User ||--o{ battle_logs : "Haupt_Verteidiger"
+    factions ||--o{ battle_logs : "Angreifer_Fraktion"
+    factions ||--o{ battle_logs : "Verteidiger_Fraktion"
+    factions ||--o{ battle_logs : "Sieger_Fraktion"
     User ||--o| user_wallets : "besitzt_Wallet"
     User ||--o{ user_inventory : "besitzt_Items"
     shop_items ||--o{ user_inventory : "liegt_in"
@@ -140,6 +148,8 @@ erDiagram
         boolean has_xp_boost
         timestamptz boost_end_time
         int controlling_faction_id FK
+        timestamptz siege_started_at
+        timestamptz siege_ends_at
     }
 
     stationed_troops {
@@ -173,6 +183,21 @@ erDiagram
         timestamptz started_at
         timestamptz ends_at
         text status
+    }
+
+    battle_logs {
+        uuid id PK
+        uuid gym_id FK
+        text gym_name_snapshot
+        uuid attacker_user_id FK
+        int attacker_faction_id FK
+        uuid defender_user_id FK
+        int defender_faction_id FK
+        int winner_faction_id FK
+        text outcome
+        int attacker_troops_lost
+        int defender_troops_lost
+        timestamptz ended_at
     }
 
     user_wallets {
@@ -224,12 +249,12 @@ erDiagram
 
 ---
 
-## 📋 Physische Tabellen (18)
+## 📋 Physische Tabellen (19)
 
 ### Modul 1: Core, Profil & Authentifizierung
 
 #### 1. `User`
-Zentrale Benutzertabelle für Registrierung, Authentifizierung und Fraktionszugehörigkeit.
+Zentrale Benutzertabelle für Registrierung, Authentifizierung und Fraktionszugehörigkeit. *(Ergänzt um Trigger `trg_user_create_wallet` für automatische Wallet-Erstellung – [[ON-100 – GymCoins-Kontostand]].)*
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
 | :--- | :--- | :--- | :--- | :--- |
@@ -342,10 +367,10 @@ Verwaltet zeitlich begrenzte Bonus-Sessions mit XP-Multiplikator (Admin-Dashboar
 
 ---
 
-### Modul 3: Karte, Truppen & Bootcamp (inkl. ON-53, ON-31, ON-105)
+### Modul 3: Karte, Truppen, Bootcamp & Belagerung (inkl. ON-53, ON-31, ON-105, ON-115, ON-56)
 
-#### 10. `map_nodes`
-Fitnessstudios und Territorien auf der Wien-Karte.
+#### 10. `map_nodes` *(erweitert um Belagerungs-Timer)*
+Fitnessstudios und Territorien auf der Wien-Karte. Bei einem feindlichen Angriff werden `status = 'under_attack'` sowie die beiden Timer-Spalten für die 30-minütige Belagerung gesetzt.
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
 | :--- | :--- | :--- | :--- | :--- |
@@ -362,9 +387,11 @@ Fitnessstudios und Territorien auf der Wien-Karte.
 | `has_xp_boost` | `boolean` | `NO` | `false` | Lokaler XP-Boost aktiv |
 | `boost_end_time` | `timestamp with time zone` | `YES` | – | Ablaufzeitpunkt des Boosts |
 | `controlling_faction_id` | `integer` | `YES` | `FK -> factions(id) ON DELETE SET NULL` | Kontrollierende Fraktion |
+| `siege_started_at` *(neu)* | `timestamp with time zone` | `YES` | `NULL` | Startzeitpunkt der laufenden Belagerung (`NULL`, wenn friedlich) |
+| `siege_ends_at` *(neu)* | `timestamp with time zone` | `YES` | `NULL` | Ablaufzeitpunkt der 30-Minuten-Belagerung (`NULL`, wenn friedlich) |
 
-#### 11. `stationed_troops`
-Speichert pro Spieler und Map-Node die aktuell stationierten Verteidigungstruppen.
+#### 11. `stationed_troops` *(Realtime & verschärfte RLS – ON-56)*
+Speichert pro Spieler und Map-Node die aktuell stationierten Verteidigungstruppen. Eingeloggte Spieler dürfen per RLS nur noch ihre eigenen Zeilen lesen; Live-Updates für den Kräftebalken laufen über einen neutralen Broadcast-Trigger (`trg_stationed_troops_notify_siege`).
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
 | :--- | :--- | :--- | :--- | :--- |
@@ -373,7 +400,7 @@ Speichert pro Spieler und Map-Node die aktuell stationierten Verteidigungstruppe
 | `troop_count` | `integer` | `NO` | `0`, `CHECK (troop_count >= 0)` | Anzahl stationierter Truppen |
 | `updated_at` | `timestamp with time zone` | `NO` | `now()` | Letzte Änderung |
 
-#### 12. `troop_reserves` *(neu)*
+#### 12. `troop_reserves`
 Speichert verfügbare Reserve-Truppen, deren dauerhaftes Level und Trainingsstatus pro Spieler (ON-105 & ON-31).
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
@@ -384,7 +411,7 @@ Speichert verfügbare Reserve-Truppen, deren dauerhaftes Level und Trainingsstat
 | `troop_level` | `integer` | `NO` | `1`, `CHECK (troop_level >= 1)` | Dauerhaftes Truppen-Level |
 | `troop_status` | `text` | `NO` | `'available'`, `CHECK (troop_status IN ('available', 'training'))` | Aktueller Status der Reserve-Truppen |
 
-#### 13. `troop_deployments` *(neu)*
+#### 13. `troop_deployments`
 Protokolliert zeitversetzte Entsendungen von Truppen an Map-Nodes mit Einsatzzeitpunkt (`ready_at`).
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
@@ -396,8 +423,8 @@ Protokolliert zeitversetzte Entsendungen von Truppen an Map-Nodes mit Einsatzzei
 | `placed_at` | `timestamp with time zone` | `NO` | `now()` | Zeitpunkt der Entsendung |
 | `ready_at` | `timestamp with time zone` | `NO` | `CHECK (ready_at >= placed_at)` | Zeitpunkt, ab dem die Truppen einsatzbereit sind |
 
-#### 14. `bootcamp_trainings` *(neu – ON-105)*
-Persistente Bootcamp-Trainingsläufe mit Start-/Endzeitpunkt und Schutz gegen parallele aktive Trainings.
+#### 14. `bootcamp_trainings`
+Persistente Bootcamp-Trainingsläufe mit Start-/Endzeitpunkt und Schutz gegen parallele aktive Trainings (ON-105).
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
 | :--- | :--- | :--- | :--- | :--- |
@@ -410,20 +437,38 @@ Persistente Bootcamp-Trainingsläufe mit Start-/Endzeitpunkt und Schutz gegen pa
 
 - **Einzigartigkeitsgarantie:** Partieller Unique-Index `idx_bootcamp_one_active_per_user` auf `(user_id) WHERE (status = 'training')` verhindert zwei gleichzeitig laufende Bootcamp-Trainings pro Spieler direkt auf Datenbankebene.
 
+#### 15. `battle_logs` *(neu – [[ON-115 – Battle Log]])*
+Speichert jeden abgeschlossenen Belagerungskampf genau einmal (wird automatisch durch `public.finish_expired_sieges()` befüllt).
+
+| Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `uuid` | `NO` | `PK`, `gen_random_uuid()` | Eindeutige Kampf-ID |
+| `gym_id` | `uuid` | `NO` | `FK -> map_nodes(id) ON DELETE CASCADE` | Betroffenes Gym / Outpost |
+| `gym_name_snapshot` | `text` | `NO` | `NOT NULL` | Studio-Name zum Kampfzeitpunkt (bleibt bei Umbenennung lesbar) |
+| `attacker_user_id` | `uuid` | `YES` | `FK -> "User"(id) ON DELETE SET NULL` | Haupt-Angreifer (meiste Truppen der Angreifer-Fraktion) |
+| `attacker_faction_id` | `integer` | `NO` | `FK -> factions(id)` | Angreifende Fraktion |
+| `defender_user_id` | `uuid` | `YES` | `FK -> "User"(id) ON DELETE SET NULL` | Haupt-Verteidiger (`NULL` bei neutralem Gym / gelöschtem Account) |
+| `defender_faction_id` | `integer` | `YES` | `FK -> factions(id) ON DELETE SET NULL` | Bisherige Besitzer-Fraktion |
+| `winner_faction_id` | `integer` | `YES` | `FK -> factions(id) ON DELETE SET NULL` | Sieger-Fraktion (`NULL` bei Unentschieden) |
+| `outcome` | `text` | `NO` | `CHECK (outcome IN ('ATTACKER_WON', 'DEFENDER_WON', 'DRAW'))` | Kampfausgang |
+| `attacker_troops_lost` | `integer` | `NO` | `0`, `CHECK (attacker_troops_lost >= 0)` | Verlorene Truppen auf Angreifer-Seite |
+| `defender_troops_lost` | `integer` | `NO` | `0`, `CHECK (defender_troops_lost >= 0)` | Verlorene Truppen auf Verteidiger-Seite |
+| `ended_at` | `timestamp with time zone` | `NO` | `now()` | Zeitstempel des Kampfendes |
+
 ---
 
-### Modul 4: Shop, Wallet & Inventar *(neu – ON-86 / ON-87)*
+### Modul 4: Shop, Wallet & Inventar (ON-86 / ON-87 / ON-100)
 
-#### 15. `user_wallets` *(neu)*
+#### 16. `user_wallets` *(geprüft & für [[ON-100 – GymCoins-Kontostand]] weiterverwendet)*
 Digitale Geldbörse pro Spieler für die In-Game-Währung (`gym_coins`).
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
 | :--- | :--- | :--- | :--- | :--- |
 | `user_id` | `uuid` | `NO` | `PK`, `FK -> "User"(id) ON DELETE CASCADE` | Spieler |
-| `gym_coins` | `integer` | `NO` | `0`, `CHECK (gym_coins >= 0)` | Aktueller Kontostand (nie negativ) |
+| `gym_coins` | `integer` | `NO` | `0`, `CHECK (gym_coins >= 0)` (`chk_user_wallets_gym_coins_non_negative`) | Aktueller Kontostand (nie negativ) |
 | `updated_at` | `timestamp with time zone` | `NO` | `now()` | Zeitpunkt der letzten Buchung |
 
-#### 16. `shop_items` *(neu)*
+#### 17. `shop_items`
 Zentraler Item-Katalog mit fixen Preisen, Steuerung für Verkauf/Sichtbarkeit und Sortierreihenfolge.
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
@@ -440,7 +485,7 @@ Zentraler Item-Katalog mit fixen Preisen, Steuerung für Verkauf/Sichtbarkeit un
 | `is_active` | `boolean` | `NO` | `true` | `false` blendet das Item aus |
 | `sort_order` | `integer` | `NO` | `0` | Reihenfolge im Shop |
 
-#### 17. `user_inventory` *(neu)*
+#### 18. `user_inventory`
 Speichert die Stückzahl besessener Items pro Spieler.
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
@@ -450,7 +495,7 @@ Speichert die Stückzahl besessener Items pro Spieler.
 | `quantity` | `integer` | `NO` | `0`, `CHECK (quantity >= 0)` | Anzahl im Inventar |
 | `updated_at` | `timestamp with time zone` | `NO` | `now()` | Letzte Änderung |
 
-#### 18. `shop_purchases` *(neu)*
+#### 19. `shop_purchases`
 Kaufhistorie zur Nachvollziehbarkeit tatsächlich gezahlter Preise.
 
 | Spalte | Datentyp | Nullable | Default / Constraint | Beschreibung |
@@ -463,50 +508,64 @@ Kaufhistorie zur Nachvollziehbarkeit tatsächlich gezahlter Preise.
 
 ---
 
-## 👁️ Datenbank-Views (3 – keine Materialized Views)
+## 👁️ Datenbank-Views (4 – keine Materialized Views)
 
 > [!tip] Zweck der Views
-> Die Views berechnen Punkte und Platzierungen live aus den zugrunde liegenden Tabellen statt redundante Summen zu speichern.
+> Die Views berechnen Punkte, Platzierungen und laufende Belagerungs-Kräfte live aus den zugrunde liegenden Tabellen statt redundante Summen zu speichern.
 
-| View-Name | Genutzt von | Aufgabe & erwartete Spalten *(laut Vorgänger-Doku & `LeaderboardController`)* |
+| View-Name | Genutzt von | Aufgabe & Spalten |
 | :--- | :--- | :--- |
 | `user_total_xp` | `leaderboard_factions`, `leaderboard_players` | Berechnet pro Spieler `workout_xp`, `quest_xp` (`is_claimed = true`) und `total_xp`. |
 | `leaderboard_factions` | `GET /api/leaderboard/factions` (ON-28) | Liefert `rank`, `faction_id`, `faction_name`, `color_hex`, `member_count`, `total_points` für alle Fraktionen. |
 | `leaderboard_players` | `GET /api/leaderboard/players` (ON-28) | Liefert `rank`, `user_id`, `username`, `faction_id`, `faction_name`, `faction_color_hex`, `total_points` (sowie `email` für die Filterung auf `CurrentUser`). |
+| `active_siege_power` *(neu – [[ON-56 – Echtzeit-Kräftebalken]])* | Frontend / Backend (Echtzeit-Kräftebalken) | Aggregiert für alle `map_nodes` mit `status = 'under_attack'` je Fraktion: `map_node_id`, `faction_id`, `faction_name`, `color_hex`, `total_troops`, `total_power` (`SUM(troop_count * COALESCE(troop_level, 1))`). `SELECT` nur für `authenticated` & `service_role`; bewusst ohne `security_invoker`, damit geschützte Tabellen nicht geöffnet werden müssen. |
 
 ---
 
-## ⚙️ Trigger (1) & Stored Procedures / Funktionen (6)
+## ⚙️ Trigger (4), Funktionen (10) & `pg_cron`-Jobs (1)
 
-### Trigger
+### Trigger (4)
 
-| Trigger-Name | Tabelle | Zugehörige Funktion | Zweck *(laut Vorgänger-Doku)* |
+| Trigger-Name | Tabelle | Zugehörige Funktion | Zweck |
 | :--- | :--- | :--- | :--- |
 | `trg_gymprogress_update_quests` | `GymProgress` | `update_quest_progress_on_workout()` | Aktualisiert nach dem Eintragen eines Workouts automatisch den Quest-Fortschritt in `user_quests`. |
+| `[Trigger-Name in Supabase prüfen]` *(neu – Belagerung)* | `stationed_troops` | `start_siege_if_enemy()` | Startet eine 30-minütige Belagerung (`siege_started_at`, `siege_ends_at`, `status = 'under_attack'`), wenn feindliche Truppen eintreffen. |
+| `trg_stationed_troops_notify_siege` *(neu – ON-56)* | `stationed_troops` | `notify_siege_power_changed()` | Sendet bei `INSERT`, `UPDATE OF troop_count` oder `DELETE` ein neutrales Broadcast-Signal (`power_updated`) an `siege:<map_node_id>`. |
+| `trg_user_create_wallet` *(neu – ON-100, `[Ausführung prüfen]`)* | `"User"` | `create_wallet_for_new_user()` | Legt für jeden neu registrierten Spieler automatisch eine `user_wallets`-Zeile mit `gym_coins = 0` an. |
 
-### Funktionen & RPCs
+### Funktionen, Trigger-Funktionen & RPCs (10)
 
-| Funktion & exakte Signatur | Typ / Aufrufer | Zweck *(laut Vorgänger-Doku & Backend-Controllern)* |
+| Funktion & Signatur | Typ / Aufrufer | Zweck |
 | :--- | :--- | :--- |
 | `public.update_quest_progress_on_workout()` | Trigger-Funktion | Erhöht für abgeschlossene Workouts den Quest-Fortschritt in `user_quests` (gedeckelt auf `target_amount`). |
+| `public.start_siege_if_enemy()` *(neu – Belagerung)* | Trigger-Funktion | Setzt beim Eintreffen feindlicher Truppen auf `map_nodes` den 30-Minuten-Timer (`siege_started_at`, `siege_ends_at`) und `status = 'under_attack'`. |
+| `public.finish_expired_sieges()` *(neu – Belagerung, erweitert ON-115)* | Cronjob-Funktion (`SECURITY DEFINER`) | Sperrt abgelaufene Belagerungen per `FOR UPDATE SKIP LOCKED`, berechnet den Sieger (`SUM(troop_count * COALESCE(troop_level, 1))`, Gleichstand = Verteidiger), schreibt die Kampfhistorie in `battle_logs`, löscht Verlierer-Truppen und setzt das Gym auf `peaceful` + Timer auf `NULL`. |
+| `public.notify_siege_power_changed()` *(neu – ON-56)* | Trigger-Funktion (`SECURITY DEFINER`) | Sendet über `realtime.send(...)` nur `{ "map_node_id": "<uuid>" }` (keine Spielerdaten) an den Channel `siege:<map_node_id>` (Event: `power_updated`). |
+| `public.create_wallet_for_new_user()` *(neu – ON-100, `[Ausführung prüfen]`)* | Trigger-Funktion (`SECURITY DEFINER`) | `INSERT INTO public.user_wallets (user_id, gym_coins) VALUES (NEW.id, 0) ON CONFLICT (user_id) DO NOTHING`. |
 | `public.claim_quest_reward(p_user_id uuid, p_quest_id uuid)` | RPC *(ON-26 / `QuestsController`)* | Löst eine Quest-Belohnung transaktional aus (`FOR UPDATE`, setzt `is_claimed`, `claimed_at`, `earned_xp`). |
-| `public.add_stationed_troops(p_user_id uuid, p_map_node_id uuid, p_added_troops integer)` | RPC *(Truppen / ON-53)* | Erhöht die stationierten Truppen eines Spielers auf einem `map_node` *(exakte Implementierung im SQL-Body noch prüfen)*. |
-| `public.get_bootcamp_status(p_user_id uuid)` | RPC *(ON-105 / `BootcampController`)* | Liefert Bestand, Level, Status und aktive Trainings-Timestamps aus `troop_reserves` / `bootcamp_trainings`; schließt laut Controller ein abgelaufenes Training mit Level-Up ab (`leveled_up`). |
+| `public.add_stationed_troops(p_user_id uuid, p_map_node_id uuid, p_added_troops integer)` | RPC *(Truppen / ON-53)* | Erhöht die stationierten Truppen eines Spielers auf einem `map_node`. |
+| `public.get_bootcamp_status(p_user_id uuid)` | RPC *(ON-105 / `BootcampController`)* | Liefert Bestand, Level, Status und aktive Trainings-Timestamps aus `troop_reserves` / `bootcamp_trainings`; schließt abgelaufene Trainings mit Level-Up ab (`leveled_up`). |
 | `public.start_bootcamp_training(p_user_id uuid, p_troop_count integer, p_duration_minutes integer)` | RPC *(ON-105 / `BootcampController`)* | Validiert freie Truppen und aktives Training, legt den Datensatz in `bootcamp_trainings` an und aktualisiert den Status. |
-| `public.buy_item(p_user_id uuid, p_item_id text)` | RPC *(ON-87 / `ShopController`)* | Atomare Kauf-Transaktion: prüft Item und `gym_coins` aus `shop_items` / `user_wallets`, bucht ab, aktualisiert `user_inventory` und protokolliert in `shop_purchases` (`purchase_id`, `price_paid`, `remaining_coins`, `new_quantity`). |
+| `public.buy_item(p_user_id uuid, p_item_id text)` | RPC *(ON-87 / `ShopController`)* | Atomare Kauf-Transaktion: prüft Item und `gym_coins`, bucht ab, aktualisiert `user_inventory` und protokolliert in `shop_purchases`. |
 
-*(Hinweis: Die Funktionskörper / PL/pgSQL-Details und View-`SELECT`-Statements wurden im kompakten Schema-Export nicht mit ausgegeben; die Kurzbeschreibungen stützen sich auf deine bisherige Doku und die Backend-Controller.)*
+*(Rechte-Absicherung der neuen Trigger-Funktionen: `REVOKE ALL` für `PUBLIC`, `anon` und `authenticated`.)*
+
+### `pg_cron`-Jobs (1) & Supabase Realtime
+
+| Job / Mechanismus | Zeitplan / Channel | Funktion / Inhalt |
+| :--- | :--- | :--- |
+| **`finish_sieges_job`** *(pg_cron)* | `* * * * *` *(jede Minute)* | Ruft `public.finish_expired_sieges()` auf – beendet abgelaufene 30-Minuten-Kämpfe automatisch (bis zu ~59 Sek. Abweichung). |
+| **`supabase_realtime` Publication** *(ON-56, `[einzeln prüfen]`)* | Tabelle `public.stationed_troops` | Per `ALTER PUBLICATION supabase_realtime ADD TABLE public.stationed_troops;` aktiviert. |
+| **Realtime Broadcast** *(ON-56, `[Live-Test ausstehend]`)* | Channel `siege:<map_node_id>` / Event `power_updated` | Öffentlich (`false`), Payload nur `{ "map_node_id": "<uuid>" }` – stößt das Neuladen von `public.active_siege_power` an. |
 
 ---
 
 ## 🔒 Row Level Security (RLS) & Policies
 
-Auf **allen 18 Tabellen** ist RLS aktiviert (`rowsecurity = true`).
+Auf **allen 19 Tabellen** ist RLS aktiviert (`rowsecurity = true`).
 
-### Tabellen ohne öffentliche Policies (13 – nur Backend / `service_role`)
-`Avatar`, `GymProgress`, `User`, `bootcamp_trainings`, `factions`, `golden_hours`, `shop_items`, `shop_purchases`, `troop_deployments`, `troop_reserves`, `user_inventory`, `user_settings`, `user_wallets`.
-
-*(Alle 4 Shop-/Wallet-Tabellen aus **ON-86** sind damit per RLS ohne öffentliche Policies gegen direkten Client-Zugriff abgesichert.)*
+### Tabellen ohne öffentliche Policies (14 – nur Backend / `service_role`)
+`Avatar`, `GymProgress`, `User`, **`battle_logs` *(neu – ON-115)***, `bootcamp_trainings`, `factions`, `golden_hours`, `shop_items`, `shop_purchases`, `troop_deployments`, `troop_reserves`, `user_inventory`, `user_settings`, `user_wallets`.
 
 ### Tabellen mit aktiven Policies (5 Tabellen, 9 Policies)
 
@@ -515,7 +574,7 @@ Auf **allen 18 Tabellen** ist RLS aktiviert (`rowsecurity = true`).
 | `admins` | `Users can check their own admin status` | `SELECT` | `authenticated` | `auth.uid() = user_id` |
 | `map_nodes` | `Enable read access for all authenticated users` | `SELECT` | `authenticated` | `true` |
 | `quests` | `Allow read quests for authenticated users` | `SELECT` | `authenticated` | `true` |
-| `stationed_troops` | `Enable read access for all authenticated users` | `SELECT` | `authenticated` | `true` |
+| `stationed_troops` | **`Users can read own stationed troops`** *(ersetzt alte offene Policy – ON-56)* | `SELECT` | `authenticated` | `auth.uid() = user_id` |
 | `user_quests` | `Users can manage own quests` | `ALL` | `public` | `USING: auth.uid() = user_id` / `CHECK: auth.uid() = user_id` |
 | `user_quests` | `Users can only read own quests` | `SELECT` | `authenticated` | `auth.uid() = user_id` |
 | `user_quests` | `Users can only select their own quests` | `SELECT` | `public` | `auth.uid() = user_id` |
@@ -524,14 +583,17 @@ Auf **allen 18 Tabellen** ist RLS aktiviert (`rowsecurity = true`).
 
 ---
 
-## ⚡ Indizes (32 gesamt)
+## ⚡ Indizes (36 gesamt)
 
-### Performance- & Regel-Indizes (12)
+### Performance- & Regel-Indizes (15)
 
 | Tabelle | Index-Name | Definition | Zweck |
 | :--- | :--- | :--- | :--- |
 | `GymProgress` | `idx_gym_progress_user_id` | `(user_id)` | Schnelle Aggregation der Workout-XP je Spieler |
 | `User` | `idx_user_faction_id` | `(faction_id)` | Schnelle Fraktions-Zählung und Joins |
+| `battle_logs` *(neu)* | `idx_battle_logs_attacker_ended` | `(attacker_user_id, ended_at DESC)` | Eigene Angriffe (neueste zuerst – ON-115) |
+| `battle_logs` *(neu)* | `idx_battle_logs_defender_ended` | `(defender_user_id, ended_at DESC)` | Eigene Verteidigungen (neueste zuerst – ON-115) |
+| `battle_logs` *(neu)* | `idx_battle_logs_gym_ended` | `(gym_id, ended_at DESC)` | Kampfhistorie je Studio (ON-115) |
 | `bootcamp_trainings` | `idx_bootcamp_one_active_per_user` | `UNIQUE (user_id) WHERE (status = 'training')` | Erzwingt max. 1 aktives Training pro Spieler |
 | `bootcamp_trainings` | `idx_bootcamp_trainings_user_ends_at` | `(user_id, ends_at)` | Schneller Status- & Ablauf-Check |
 | `golden_hours` | `idx_golden_hours_date_time` | `(session_date, start_time, end_time)` | Schnelle Prüfung aktiver Bonus-Zeitfenster |
@@ -543,4 +605,5 @@ Auf **allen 18 Tabellen** ist RLS aktiviert (`rowsecurity = true`).
 | `user_inventory` | `idx_user_inventory_item_id` | `(item_id)` | Rückwärtssuche / FK-Abfragen nach Item |
 | `user_quests` | `idx_user_quests_user_claimed` | `(user_id, is_claimed)` | Schnelle Filterung eingelöster Quests |
 
-*(Zusätzlich 17 Primary-Key-Indizes – `user_settings` hat keinen PK – sowie 3 Unique-Constraint-Indizes: `Avatar_AvatarName_key`, `User_Email_key`, `User_Username_key`.)*
+*(Zusätzlich **18 Primary-Key-Indizes** – `user_settings` hat keinen PK, `battle_logs` kam neu dazu – sowie **3 Unique-Constraint-Indizes**: `Avatar_AvatarName_key`, `User_Email_key`, `User_Username_key`.)*
+
